@@ -26,6 +26,8 @@ open class MainActivity : Activity() {
     private var back: (() -> Unit)? = null
     private var pairing: Pairing? = null
     private var player: ExoPlayer? = null
+    private var playerView: PlayerView? = null
+    private val cameraHandler by lazy { android.os.Handler(mainLooper) }
     private var cameraScreen = false
     private var foreground = false
     private var access = ""
@@ -237,36 +239,128 @@ open class MainActivity : Activity() {
         }
     }
     private fun play(id: String) {
-        load(::cameras,{ ha.session(auth()) {
-            require(id in it.states())
-            val result = it.command("camera/stream","entity_id" to id,"format" to "hls") as JSONObject
-            ha.route(result.getString("url")).toString()
-        } }) { url ->
-            if (!foreground) { cameras(); return@load }
-            page(t("Camera","Kamera"), emptyList(),::cameras)
-            cameraScreen = true
-            screen.root.setPadding(0,0,0,0)
-            screen.root.removeAllViews()
-            val video = PlayerView(this).apply { useController = false }
-            screen.root.addView(video,LinearLayout.LayoutParams(-1,-1))
-            val engine = ExoPlayer.Builder(this).build()
-            player = engine; video.player = engine
-            engine.addListener(object: Player.Listener {
-                override fun onRenderedFirstFrame() {
-                    if (foreground && player === engine && video.isShown) {
-                        video.contentDescription = t("Live camera video","Live-Kamerabild")
+        if (!foreground) return
+        page(t("Camera","Kamera"),emptyList(),::cameras)
+        cameraScreen = true
+        val stamp = generation
+        screen.root.setPadding(0,0,0,0)
+        screen.root.removeAllViews()
+        val frame = FrameLayout(this).apply { keepScreenOn = true }
+        val video = PlayerView(this).apply { useController = false }
+        playerView = video
+        frame.addView(video,FrameLayout.LayoutParams(-1,-1))
+        val warning = TextView(this).apply {
+            gravity = android.view.Gravity.CENTER
+            textSize = 26f
+            setTextColor(android.graphics.Color.WHITE)
+            setBackgroundColor(android.graphics.Color.rgb(21,27,32))
+            setPadding(screen.dp(24),screen.dp(24),screen.dp(24),screen.dp(24))
+        }
+        frame.addView(warning,FrameLayout.LayoutParams(-1,-1))
+        val badge = TextView(this).apply {
+            text = "LIVE"
+            textSize = 18f
+            setTextColor(android.graphics.Color.WHITE)
+            setBackgroundColor(android.graphics.Color.rgb(0,105,66))
+            setPadding(screen.dp(12),screen.dp(5),screen.dp(12),screen.dp(5))
+            visibility = View.GONE
+        }
+        frame.addView(badge,FrameLayout.LayoutParams(-2,-2,
+            android.view.Gravity.TOP or android.view.Gravity.START).apply {
+            setMargins(screen.dp(18),screen.dp(18),0,0)
+        })
+        screen.root.addView(frame,LinearLayout.LayoutParams(-1,-1))
+        val transport = ha
+        var retries = 0
+        var healthySince: Long? = null
+        fun active() = foreground && !isDestroyed && cameraScreen && generation == stamp
+        fun now() = android.os.SystemClock.elapsedRealtime()
+        fun showStatus(live: Boolean, message: String = "") {
+            video.contentDescription = if (live) t("Live camera video","Live-Kamerabild") else null
+            badge.visibility = if (live) View.VISIBLE else View.GONE
+            warning.visibility = if (live) View.GONE else View.VISIBLE
+            if (warning.text.toString() != message) warning.text = message
+        }
+        val reconnecting = t("Live video interrupted. Reconnecting…","Livebild unterbrochen. Verbindung wird wiederhergestellt…")
+        lateinit var connect: () -> Unit
+        fun retry() {
+            if (!active()) return
+            releaseEngine()
+            healthySince = null
+            showStatus(false,reconnecting)
+            val delay = retryDelayMs(retries)
+            retries = (retries + 1).coerceAtMost(5)
+            cameraHandler.removeCallbacksAndMessages(null)
+            cameraHandler.postDelayed({ if (active()) connect() },delay)
+        }
+        connect = connectAttempt@{
+            if (!active()) return@connectAttempt
+            showStatus(false,if (retries == 0) t("Connecting to camera…","Kamera wird verbunden…") else reconnecting)
+            worker.execute {
+                val result = runCatching {
+                    require(ha === transport)
+                    transport.session(auth()) {
+                        require(id in it.states())
+                        val response = it.command("camera/stream","entity_id" to id,"format" to "hls") as JSONObject
+                        transport.route(response.getString("url")).toString()
                     }
                 }
-                override fun onPlayerError(error: PlaybackException) {
-                    if (player === engine) page(t("Camera unavailable","Kamera nicht verfügbar"),
-                        listOf(Row(t("Back to cameras","Zurück zu Kameras"),::cameras)),::cameras)
+                runOnUiThread {
+                    if (!active()) return@runOnUiThread
+                    result.fold({ url ->
+                        val engine = ExoPlayer.Builder(this).build()
+                        player = engine
+                        video.player = engine
+                        val health = FrameWatchdog(now())
+                        engine.setVideoFrameMetadataListener { pts, _, _, _ -> health.frame(pts,now()) }
+                        fun check() {
+                            if (!active() || player !== engine) return
+                            val time = now()
+                            when (health.state(time,engine.isPlaying)) {
+                                FrameHealth.LIVE -> {
+                                    showStatus(true)
+                                    val since = healthySince ?: time.also { healthySince = it }
+                                    if (time - since >= 30_000L) retries = 0
+                                }
+                                FrameHealth.WAITING -> {
+                                    healthySince = null
+                                    showStatus(false,if (health.hasRendered() || retries > 0) reconnecting
+                                        else t("Connecting to camera…","Kamera wird verbunden…"))
+                                }
+                                FrameHealth.STALE -> { retry(); return }
+                            }
+                            cameraHandler.postDelayed({ check() },1_000L)
+                        }
+                        engine.addListener(object: Player.Listener {
+                            override fun onRenderedFirstFrame() {
+                                if (active() && player === engine) {
+                                    health.firstRendered(now())
+                                }
+                            }
+                            override fun onPlayerError(error: PlaybackException) {
+                                if (active() && player === engine) retry()
+                            }
+                            override fun onPlaybackStateChanged(state: Int) {
+                                if (active() && player === engine && state == Player.STATE_ENDED) retry()
+                                else if (active() && player === engine && state == Player.STATE_BUFFERING && health.hasRendered()) {
+                                    showStatus(false,reconnecting)
+                                }
+                            }
+                        })
+                        try {
+                            engine.setMediaSource(HlsMediaSource.Factory(OkHttpDataSource.Factory(transport.client))
+                                .createMediaSource(MediaItem.fromUri(url)))
+                            engine.prepare()
+                            engine.playWhenReady = true
+                            if (player === engine) check()
+                        } catch (_: Exception) {
+                            if (player === engine) retry()
+                        }
+                    },{ retry() })
                 }
-            })
-            engine.setMediaSource(HlsMediaSource.Factory(OkHttpDataSource.Factory(ha.client))
-                .createMediaSource(MediaItem.fromUri(url)))
-            engine.prepare(); engine.playWhenReady = true
+            }
         }
-        cameraScreen = true
+        connect()
     }
     override fun onKeyUp(keyCode: Int,event: android.view.KeyEvent): Boolean {
         val engine = player
@@ -297,11 +391,16 @@ open class MainActivity : Activity() {
         }
         return super.onKeyUp(keyCode,event)
     }
-    private fun stopPlayer() {
+    private fun releaseEngine() {
         val old = player ?: return
         player = null
-        (screen.root.getChildAt(0) as? PlayerView)?.player = null
+        playerView?.player = null
         old.release()
+    }
+    private fun stopPlayer() {
+        cameraHandler.removeCallbacksAndMessages(null)
+        releaseEngine()
+        playerView = null
     }
     override fun onResume() { super.onResume(); foreground = true }
     override fun onPause() {
