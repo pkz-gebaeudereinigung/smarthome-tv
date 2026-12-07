@@ -32,7 +32,8 @@ public final class TvJourney extends Instrumentation {
             if (!evidence.isDirectory() && !evidence.mkdir()) throw new IOException("Evidence directory");
             ui = getUiAutomation();
             android.accessibilityservice.AccessibilityServiceInfo service = ui.getServiceInfo();
-            service.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+            service.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+                    | android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
             ui.setServiceInfo(service);
             journey();
             result.putString("outcome","PASS");
@@ -185,7 +186,12 @@ public final class TvJourney extends Instrumentation {
         Bundle args=new Bundle();
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,"http://10.0.2.2:18123");
         if(!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args)) throw new IllegalStateException("URL entry failed");
-        if(shell("dumpsys input_method | grep mInputShown").contains("mInputShown=true")) key(KeyEvent.KEYCODE_BACK);
+        for (android.view.accessibility.AccessibilityWindowInfo window : ui.getWindows()) {
+            if (window.getType() == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                key(KeyEvent.KEYCODE_BACK);
+                break;
+            }
+        }
         confirm();
         await("Use unencrypted HTTP on this LAN?"); confirm();
         mark("Launcher, address entry and explicit HTTP confirmation passed");
