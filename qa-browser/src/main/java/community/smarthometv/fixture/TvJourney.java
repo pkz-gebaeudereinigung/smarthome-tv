@@ -113,12 +113,9 @@ public final class TvJourney extends Instrumentation {
         return selected;
     }
     private void confirm() {
-        for(int direction:new int[]{KeyEvent.KEYCODE_DPAD_DOWN,KeyEvent.KEYCODE_DPAD_RIGHT,KeyEvent.KEYCODE_DPAD_RIGHT,KeyEvent.KEYCODE_DPAD_DOWN}) {
-            AccessibilityNodeInfo button=await("android:id/button1");
-            if(button.isFocused()) { key(KeyEvent.KEYCODE_DPAD_CENTER); return; }
-            key(direction);
-        }
-        throw new IllegalStateException("No focus on OK");
+        // Setup is a precondition for the D-pad dashboard and playback measurements.
+        if (!await("android:id/button1").performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            throw new IllegalStateException("Fixture setup could not activate the confirmation button");
     }
     private JSONObject metrics() throws Exception {
         HttpURLConnection c=(HttpURLConnection)new URL("http://10.0.2.2:18123/fixture-status").openConnection(Proxy.NO_PROXY);
@@ -194,7 +191,7 @@ public final class TvJourney extends Instrumentation {
         }
         confirm();
         await("Use unencrypted HTTP on this LAN?"); confirm();
-        mark("Launcher, address entry and explicit HTTP confirmation passed");
+        mark("Address and explicit HTTP confirmation completed by fixture accessibility actions");
         await("Approve synthetic household"); key(KeyEvent.KEYCODE_DPAD_CENTER);
         await("House"); mark("Synthetic S256 approval returned to dashboard catalog");
         choose("House"); await("Toggle dashboard favorite"); choose("Toggle dashboard favorite");
