@@ -66,8 +66,21 @@ jobs:
           image="system-images;android-$API;android-tv;$ABI"
           sdkmanager emulator platform-tools 'platforms;android-35' 'build-tools;34.0.0' "$image"
           echo no | avdmanager create avd -n smarttv -k "$image" --device tv_1080p
-          "$ANDROID_HOME/emulator/emulator" -avd smarttv -no-window -no-snapshot -no-audio -no-metrics -gpu swiftshader_indirect -accel on > "$RUNNER_TEMP/emulator.log" 2>&1 &
-          timeout 420 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 3; done'
+          adb start-server
+          df -h "$RUNNER_TEMP"
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+          "$ANDROID_HOME/emulator/emulator" -avd smarttv -no-window -no-snapshot -no-audio -no-metrics -gpu swiftshader -partition-size 2048 -accel on > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
+          for ((i=0; i<140; i++)); do
+            if ! kill -0 "$emulator_pid" 2>/dev/null; then
+              grep -Ei 'ERROR|PANIC|FATAL|disk space' "$RUNNER_TEMP/emulator.log" | tail -10 || true
+              exit 1
+            fi
+            if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then break; fi
+            sleep 3
+          done
+          adb devices
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
           python3 -m venv .venv
           .venv/bin/pip install -r mock/requirements.txt Pillow==11.3.0
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
