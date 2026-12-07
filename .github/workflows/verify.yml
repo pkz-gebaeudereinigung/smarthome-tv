@@ -1,0 +1,20 @@
+name: Verify synthetic household
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          sdkmanager 'platforms;android-35' 'build-tools;34.0.0'
+          python3 -m venv .venv
+          .venv/bin/pip install -r mock/requirements.txt
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - run: scripts/check

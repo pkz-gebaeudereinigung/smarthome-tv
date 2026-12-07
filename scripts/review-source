@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Create a deterministic source-only review ZIP from committed Git blobs."""
+import hashlib
+import re
+import subprocess
+import zipfile
+from pathlib import Path, PurePosixPath
+
+root = Path(__file__).resolve().parents[1]
+def git(*args):
+    return subprocess.check_output(["git", "-C", root, *args])
+revision = git("rev-parse","HEAD").decode().strip()
+sources = {}
+fixed = {"LICENSE","settings.gradle.kts","gradle.properties","gradlew","gradlew.bat",
+         "gradle/wrapper/gradle-wrapper.properties","mock/server.py","mock/requirements.txt"}
+for name in git("ls-tree","-r","--name-only","HEAD").decode().splitlines():
+    path = PurePosixPath(name)
+    if not (name in fixed or
+            name.startswith(("app/","qa-browser/")) and path.suffix in {".kt",".kts",".java",".xml"} or
+            name.startswith(".github/workflows/") and path.suffix == ".yml" or
+            name.startswith("qa/") and not name.startswith("qa/results/") and path.suffix in {"",".py"} or
+            name in {"scripts/check","scripts/review-source"}):
+        continue
+    sources[name] = git("show",revision+":"+name)
+sources["REVIEW.txt"] = (f"Source revision {revision}\n"
+    "Only text source, workflow files, build metadata and the license are included.\n"
+    "Gradle wrapper JAR and generated synthetic media are available in the separate full handoff.\n"
+    "The code contains local fixture addresses and public dependency URLs.\n").encode()
+allowed_hosts = {"127.0.0.1","10.0.2.2","8.8.8.8"}
+for name,blob in sources.items():
+    data = blob.decode("utf-8")
+    patterns = [r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----",r"gh[pousr]_[A-Za-z0-9]{30,}",
+                r"AKIA[A-Z0-9]{16}",r"eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{10,}\.",
+                r"/home/[a-zA-Z0-9_-]+/",r"libfile_[0-9a-f]{16,}"]
+    if any(re.search(p,data) for p in patterns):
+        raise ValueError("Excluded privacy marker found in "+name)
+    ips = re.findall(r"(?<![.\w])(?:\d{1,3}\.){3}\d{1,3}(?![.\w])",data)
+    if set(ips) - allowed_hosts:
+        raise ValueError("Review unfamiliar IPv4 literal in "+name)
+sources["SHA256SUMS"] = "".join(hashlib.sha256(blob).hexdigest()+"  "+name+"\n"
+    for name,blob in sorted(sources.items())).encode()
+out = root/"handoff"/("SmartHome-TV-source-review-"+revision[:10]+".zip")
+out.parent.mkdir(exist_ok=True)
+with zipfile.ZipFile(out,"w") as archive:
+    for name,blob in sorted(sources.items()):
+        info = zipfile.ZipInfo(name,(1980,1,1,0,0,0))
+        info.compress_type = zipfile.ZIP_DEFLATED
+        info.external_attr = 0o100644 << 16
+        archive.writestr(info,blob)
+with zipfile.ZipFile(out) as archive:
+    assert archive.testzip() is None
+    for line in archive.read("SHA256SUMS").decode().splitlines():
+        checksum,name = line.split("  ",1)
+        assert hashlib.sha256(archive.read(name)).hexdigest() == checksum
+print(hashlib.sha256(out.read_bytes()).hexdigest(),out)

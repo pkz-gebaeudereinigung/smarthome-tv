@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+pkg=community.smarthometv.fixture
+out="${QA_EVIDENCE:-device-evidence}"
+mkdir -p "$out"
+adb shell am instrument -w -r "$pkg/.TvJourney" | tee "$out/instrumentation.txt"
+for name in journey.txt Back-a.png Back-b.png Background-a.png Background-b.png; do
+    if adb shell run-as "$pkg" ls "files/qa-evidence/$name" >/dev/null 2>&1; then
+        adb exec-out run-as "$pkg" cat "files/qa-evidence/$name" > "$out/$name"
+    fi
+done
+grep -Fq 'outcome=PASS' "$out/instrumentation.txt"

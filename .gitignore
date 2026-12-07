@@ -1,0 +1,15 @@
+.gradle/
+**/build/
+local.properties
+__pycache__/
+*.jks
+*.keystore
+.venv/
+.kotlin/
+/handoff/
+/device-evidence/
+*.apk
+*.aab
+*.p12
+*.pem
+.env

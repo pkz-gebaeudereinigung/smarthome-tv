@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Requires a fresh, disposable Android TV AVD with no household data.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${ANDROID_HOME:?Set ANDROID_HOME}"
+tools="$ANDROID_HOME/build-tools/34.0.0"
+temp="$(mktemp -d)"
+fixture_pid=""
+cleanup() {
+    if [[ -n "$fixture_pid" ]]; then kill "$fixture_pid" 2>/dev/null || true; fi
+    rm -rf -- "$temp"
+}
+trap cleanup EXIT
+test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+[[ "$(adb shell pm list features)" == *android.software.leanback* ]]
+for package in community.smarthometv community.smarthometv.fixture; do
+    if adb shell pm path "$package" | grep -q '^package:'; then
+        echo "Use a fresh AVD without $package" >&2
+        exit 1
+    fi
+done
+./gradlew -PfixtureBrowser :app:assembleDebug :qa-browser:assembleDebug
+# Android requires a signature for install. Only copies of debug APKs receive a disposable identity.
+keytool -genkeypair -alias synthetic -keystore "$temp/avd.p12" -storetype PKCS12 \
+    -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 1 -dname 'CN=Disposable local TV fixture'
+for module in app qa-browser; do
+    unsigned="$(find "$module/build/outputs/apk/debug" -maxdepth 1 -name '*.apk' -print -quit)"
+    "$tools/apksigner" sign --ks "$temp/avd.p12" --ks-pass pass:android --out "$temp/$module.apk" "$unsigned"
+    "$tools/apksigner" verify "$temp/$module.apk"
+    adb install "$temp/$module.apk"
+done
+# Fresh AVDs sometimes ship another generic browser. Disable only competing fixture URL handlers.
+for component in $(adb shell cmd package query-activities --brief --components -a android.intent.action.VIEW -d http://10.0.2.2:18123/auth/authorize | tr -d '\r'); do
+    case "$component" in
+        community.smarthometv.fixture/*) ;;
+        */*) adb shell pm disable-user --user 0 "${component%%/*}" ;;
+    esac
+done
+SMARTTV_QA_LIVE=1 python mock/server.py >"$temp/fixture.log" 2>&1 &
+fixture_pid=$!
+for i in {1..50}; do
+    kill -0 "$fixture_pid"
+    if curl -fsS --noproxy '*' http://127.0.0.1:18123/fixture-status >/dev/null 2>&1; then break; fi
+    sleep .2
+done
+kill -0 "$fixture_pid"
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell wm dismiss-keyguard
+if [[ "${SMARTTV_ADB_DRIVER:-instrument}" == "uiautomator" ]]; then
+    python qa/device.py
+else
+    qa/instrument
+fi
