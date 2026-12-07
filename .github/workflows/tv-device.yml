@@ -65,7 +65,11 @@ jobs:
           test -w /dev/kvm
           image="system-images;android-$API;android-tv;$ABI"
           sdkmanager emulator platform-tools 'platforms;android-35' 'build-tools;34.0.0' "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | avdmanager create avd -n smarttv -k "$image" --device tv_1080p
+          test -s "$ANDROID_AVD_HOME/smarttv.ini"
           adb start-server
           df -h "$RUNNER_TEMP"
           "$ANDROID_HOME/emulator/emulator" -accel-check
