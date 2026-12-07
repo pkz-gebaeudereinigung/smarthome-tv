@@ -11,6 +11,15 @@ jobs:
         with:
           persist-credentials: false
       - run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          manager=$(find -L "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -n 1)
+          if [[ ! -x "$manager" ]]; then
+            echo "::error::Android SDK command-line tools missing under ANDROID_HOME"
+            exit 1
+          fi
+          export PATH="$JAVA_HOME/bin:$(dirname "$manager"):$ANDROID_HOME/platform-tools:$PATH"
+          command -v sdkmanager
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
           echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
           sdkmanager 'platforms;android-35' 'build-tools;34.0.0'
